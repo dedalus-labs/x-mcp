@@ -36,6 +36,7 @@ classifiers = [
 
 dependencies = [
     "dedalus-mcp>=0.4.1",
+    "httpx>=0.28.1",
     # Data validation & serialization
     "pydantic>=2.12.5",
     # High-performance event loop
@@ -55,6 +56,7 @@ Issues = "https://github.com/dedalus-labs/x-mcp/issues"
 [dependency-groups]
 # Runtime dependencies (keep in sync with [project] dependencies)
 runtime = [
+    "httpx>=0.28.1",
     "pydantic>=2.12.5",
     "uvloop>=0.22.1; platform_system != 'Windows'",
 ]

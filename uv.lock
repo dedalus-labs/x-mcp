@@ -1195,6 +1195,7 @@ version = "0.0.1"
 source = { virtual = "." }
 dependencies = [
     { name = "dedalus-mcp", marker = "sys_platform == 'darwin' or sys_platform == 'linux'" },
+    { name = "httpx", marker = "sys_platform == 'darwin' or sys_platform == 'linux'" },
     { name = "pydantic", marker = "sys_platform == 'darwin' or sys_platform == 'linux'" },
     { name = "python-dotenv", marker = "sys_platform == 'darwin' or sys_platform == 'linux'" },
     { name = "uvloop", marker = "sys_platform == 'darwin' or sys_platform == 'linux'" },
@@ -1207,6 +1208,7 @@ debug = [
 ]
 dev = [
     { name = "anyio", marker = "sys_platform == 'darwin' or sys_platform == 'linux'" },
+    { name = "httpx", marker = "sys_platform == 'darwin' or sys_platform == 'linux'" },
     { name = "icecream", marker = "sys_platform == 'darwin' or sys_platform == 'linux'" },
     { name = "pdbpp", marker = "sys_platform == 'darwin' or sys_platform == 'linux'" },
     { name = "pre-commit", marker = "sys_platform == 'darwin' or sys_platform == 'linux'" },
@@ -1225,6 +1227,7 @@ lint = [
     { name = "ty", marker = "sys_platform == 'darwin' or sys_platform == 'linux'" },
 ]
 runtime = [
+    { name = "httpx", marker = "sys_platform == 'darwin' or sys_platform == 'linux'" },
     { name = "pydantic", marker = "sys_platform == 'darwin' or sys_platform == 'linux'" },
     { name = "uvloop", marker = "sys_platform == 'darwin' or sys_platform == 'linux'" },
 ]
@@ -1239,6 +1242,7 @@ test = [
 [package.metadata]
 requires-dist = [
     { name = "dedalus-mcp", specifier = ">=0.4.1" },
+    { name = "httpx", specifier = ">=0.28.1" },
     { name = "pydantic", specifier = ">=2.12.5" },
     { name = "python-dotenv", specifier = ">=1.2.1" },
     { name = "uvloop", marker = "sys_platform != 'win32'", specifier = ">=0.22.1" },
@@ -1251,6 +1255,7 @@ debug = [
 ]
 dev = [
     { name = "anyio", specifier = ">=4.11.0" },
+    { name = "httpx", specifier = ">=0.28.1" },
     { name = "icecream", specifier = ">=2.1.8" },
     { name = "pdbpp", specifier = ">=0.10.3" },
     { name = "pre-commit", specifier = ">=4.3.0" },
@@ -1269,6 +1274,7 @@ lint = [
     { name = "ty", specifier = ">=0.0.1a21" },
 ]
 runtime = [
+    { name = "httpx", specifier = ">=0.28.1" },
     { name = "pydantic", specifier = ">=2.12.5" },
     { name = "uvloop", marker = "sys_platform != 'win32'", specifier = ">=0.22.1" },
 ]

@@ -9,23 +9,34 @@ Required environment variables:
     X_BEARER_TOKEN: Bearer Token from X Developer Portal
 """
 
-from typing import Any
+import os
+from typing import Any, cast
 from urllib.parse import urlencode
-
-from dotenv import load_dotenv
-from pydantic import BaseModel
 
 from dedalus_mcp import HttpMethod, HttpRequest, get_context, tool
 from dedalus_mcp.auth import Connection, SecretKeys
+from dotenv import load_dotenv
+import httpx
+from pydantic import BaseModel
+
 
 load_dotenv()
+
+HERMES_DEFAULT_BASE_URL = "https://xquik.com"
+HERMES_DEFAULT_TIMEOUT = 30.0
+HERMES_BACKEND_NAMES = {"hermes", "xquik"}
+HTTP_GET = cast("HttpMethod", HttpMethod.GET)
+HTTP_ERROR_STATUS = 400
+MAX_BATCH_IDS = 100
+USER_ROUTE_PARTS = 2
+X_AUTH_ENVIRONMENT_KEY = "X_BEARER_TOKEN"
 
 
 # --- Connection --------------------------------------------------------------
 
 x_api = Connection(
     name="x",
-    secrets=SecretKeys(token="X_BEARER_TOKEN"),
+    secrets=SecretKeys(token=X_AUTH_ENVIRONMENT_KEY),
     base_url="https://api.x.com/2",
     auth_header_format="Bearer {api_key}",
 )
@@ -65,12 +76,11 @@ class Tweet(BaseModel):
 # --- Helper ------------------------------------------------------------------
 
 
-async def _request(
-    method: HttpMethod,
-    path: str,
-    params: dict[str, Any] | None = None,
-) -> XResult:
+async def _request(method: HttpMethod, path: str, params: dict[str, Any] | None = None) -> XResult:
     """Make an X API request via the enclave dispatch."""
+    if method == HTTP_GET and _uses_hermes_backend():
+        return await _hermes_request(path, params)
+
     ctx = get_context()
 
     # Build path with query params
@@ -89,6 +99,116 @@ async def _request(
     return XResult(success=False, error=msg)
 
 
+def _uses_hermes_backend() -> bool:
+    """Return True when the optional Hermes Tweet backend should handle reads."""
+    backend = os.getenv("X_MCP_READ_BACKEND", "").strip().lower()
+    if backend in HERMES_BACKEND_NAMES:
+        return True
+    if backend == "x":
+        return False
+    return bool(_hermes_api_key()) and not bool(os.getenv("X_BEARER_TOKEN"))
+
+
+def _hermes_api_key() -> str:
+    return os.getenv("HERMES_TWEET_API_KEY") or os.getenv("XQUIK_API_KEY") or ""
+
+
+def _hermes_base_url() -> str:
+    return (os.getenv("HERMES_TWEET_BASE_URL") or os.getenv("XQUIK_BASE_URL") or HERMES_DEFAULT_BASE_URL).rstrip("/")
+
+
+def _hermes_timeout() -> float:
+    raw_timeout = os.getenv("HERMES_TWEET_TIMEOUT") or os.getenv("XQUIK_TIMEOUT")
+    if raw_timeout is None:
+        return HERMES_DEFAULT_TIMEOUT
+    try:
+        return max(1.0, float(raw_timeout))
+    except ValueError:
+        return HERMES_DEFAULT_TIMEOUT
+
+
+def _hermes_headers(api_key: str) -> dict[str, str]:
+    if api_key.startswith("xq_"):
+        return {"x-api-key": api_key}
+    return {"Authorization": f"Bearer {api_key}"}
+
+
+async def _hermes_request(path: str, params: dict[str, Any] | None = None) -> XResult:
+    api_key = _hermes_api_key()
+    if not api_key:
+        return XResult(success=False, error="Set HERMES_TWEET_API_KEY or XQUIK_API_KEY for the Hermes Tweet backend.")
+
+    hermes_path, hermes_params = _hermes_route(path, params or {})
+    if hermes_path is None:
+        return XResult(success=False, error=f"Hermes Tweet backend does not support {path}.")
+
+    try:
+        async with httpx.AsyncClient(timeout=_hermes_timeout()) as client:
+            response = await client.get(
+                f"{_hermes_base_url()}{hermes_path}", headers=_hermes_headers(api_key), params=hermes_params
+            )
+    except httpx.TimeoutException:
+        return XResult(success=False, error="Hermes Tweet request timed out.")
+    except httpx.HTTPError as exc:
+        return XResult(success=False, error=f"Hermes Tweet request failed: {exc}")
+
+    body = _response_body(response)
+    if response.status_code >= HTTP_ERROR_STATUS:
+        return XResult(success=False, data=body, error=f"Hermes Tweet request failed with HTTP {response.status_code}.")
+    return XResult(success=True, data=body)
+
+
+def _response_body(response: httpx.Response) -> object:
+    try:
+        return response.json()
+    except ValueError:
+        return response.text
+
+
+def _hermes_route(path: str, params: dict[str, Any]) -> tuple[str | None, dict[str, Any]]:
+    filtered = {key: value for key, value in params.items() if value is not None}
+
+    if path == "/tweets/search/recent":
+        return "/api/v1/x/tweets/search", {
+            "q": filtered.get("query", ""),
+            "limit": filtered.get("max_results"),
+            "queryType": "Latest",
+        }
+
+    if path.startswith("/tweets/") and "/" not in path.removeprefix("/tweets/"):
+        tweet_id = path.removeprefix("/tweets/")
+        return f"/api/v1/x/tweets/{tweet_id}", {}
+
+    if path == "/users":
+        return "/api/v1/x/users/batch", {"ids": filtered.get("ids", "")}
+
+    if path.startswith("/users/by/username/"):
+        username = path.removeprefix("/users/by/username/")
+        return f"/api/v1/x/users/{username}", {}
+
+    if path.startswith("/users/"):
+        return _hermes_user_route(path, filtered)
+
+    return None, {}
+
+
+def _hermes_user_route(path: str, params: dict[str, Any]) -> tuple[str | None, dict[str, Any]]:
+    parts = path.removeprefix("/users/").split("/")
+    user_id = parts[0]
+    if len(parts) == 1:
+        return f"/api/v1/x/users/{user_id}", {}
+    if len(parts) != USER_ROUTE_PARTS:
+        return None, {}
+
+    endpoint = parts[1]
+    if endpoint in {"tweets", "mentions"}:
+        return f"/api/v1/x/users/{user_id}/{endpoint}", {}
+    if endpoint in {"followers", "following"}:
+        return f"/api/v1/x/users/{user_id}/{endpoint}", {"pageSize": params.get("max_results")}
+
+    return None, {}
+
+
 # --- User Tools --------------------------------------------------------------
 
 
@@ -100,11 +220,7 @@ async def x_get_user(user_id: str) -> XResult:
         user_id: The numeric ID of the user (e.g., "12345678")
     """
     return await _request(
-        HttpMethod.GET,
-        f"/users/{user_id}",
-        params={
-            "user.fields": "description,public_metrics,created_at",
-        },
+        HTTP_GET, f"/users/{user_id}", params={"user.fields": "description,public_metrics,created_at"}
     )
 
 
@@ -116,11 +232,7 @@ async def x_get_user_by_username(username: str) -> XResult:
         username: The username without @ (e.g., "elonmusk")
     """
     return await _request(
-        HttpMethod.GET,
-        f"/users/by/username/{username}",
-        params={
-            "user.fields": "description,public_metrics,created_at",
-        },
+        HTTP_GET, f"/users/by/username/{username}", params={"user.fields": "description,public_metrics,created_at"}
     )
 
 
@@ -131,16 +243,11 @@ async def x_get_users(user_ids: list[str]) -> XResult:
     Args:
         user_ids: List of numeric user IDs (max 100)
     """
-    if len(user_ids) > 100:
+    if len(user_ids) > MAX_BATCH_IDS:
         return XResult(success=False, error="Maximum 100 user IDs allowed")
 
     return await _request(
-        HttpMethod.GET,
-        "/users",
-        params={
-            "ids": ",".join(user_ids),
-            "user.fields": "description,public_metrics,created_at",
-        },
+        HTTP_GET, "/users", params={"ids": ",".join(user_ids), "user.fields": "description,public_metrics,created_at"}
     )
 
 
@@ -155,7 +262,7 @@ async def x_get_tweet(tweet_id: str) -> XResult:
         tweet_id: The numeric ID of the tweet
     """
     return await _request(
-        HttpMethod.GET,
+        HTTP_GET,
         f"/tweets/{tweet_id}",
         params={
             "tweet.fields": "author_id,created_at,public_metrics,entities",
@@ -172,11 +279,11 @@ async def x_get_tweets(tweet_ids: list[str]) -> XResult:
     Args:
         tweet_ids: List of numeric tweet IDs (max 100)
     """
-    if len(tweet_ids) > 100:
+    if len(tweet_ids) > MAX_BATCH_IDS:
         return XResult(success=False, error="Maximum 100 tweet IDs allowed")
 
     return await _request(
-        HttpMethod.GET,
+        HTTP_GET,
         "/tweets",
         params={
             "ids": ",".join(tweet_ids),
@@ -198,12 +305,9 @@ async def x_get_user_tweets(user_id: str, max_results: int = 10) -> XResult:
     max_results = max(10, min(100, max_results))
 
     return await _request(
-        HttpMethod.GET,
+        HTTP_GET,
         f"/users/{user_id}/tweets",
-        params={
-            "max_results": str(max_results),
-            "tweet.fields": "created_at,public_metrics,entities",
-        },
+        params={"max_results": str(max_results), "tweet.fields": "created_at,public_metrics,entities"},
     )
 
 
@@ -218,7 +322,7 @@ async def x_get_user_mentions(user_id: str, max_results: int = 10) -> XResult:
     max_results = max(10, min(100, max_results))
 
     return await _request(
-        HttpMethod.GET,
+        HTTP_GET,
         f"/users/{user_id}/mentions",
         params={
             "max_results": str(max_results),
@@ -243,7 +347,7 @@ async def x_search_recent(query: str, max_results: int = 10) -> XResult:
     max_results = max(10, min(100, max_results))
 
     return await _request(
-        HttpMethod.GET,
+        HTTP_GET,
         "/tweets/search/recent",
         params={
             "query": query,
@@ -262,13 +366,7 @@ async def x_count_recent(query: str) -> XResult:
     Args:
         query: Search query (supports X search operators)
     """
-    return await _request(
-        HttpMethod.GET,
-        "/tweets/counts/recent",
-        params={
-            "query": query,
-        },
-    )
+    return await _request(HTTP_GET, "/tweets/counts/recent", params={"query": query})
 
 
 # --- Follower Tools ----------------------------------------------------------
@@ -285,12 +383,9 @@ async def x_get_followers(user_id: str, max_results: int = 100) -> XResult:
     max_results = max(1, min(1000, max_results))
 
     return await _request(
-        HttpMethod.GET,
+        HTTP_GET,
         f"/users/{user_id}/followers",
-        params={
-            "max_results": str(max_results),
-            "user.fields": "description,public_metrics,created_at",
-        },
+        params={"max_results": str(max_results), "user.fields": "description,public_metrics,created_at"},
     )
 
 
@@ -305,12 +400,9 @@ async def x_get_following(user_id: str, max_results: int = 100) -> XResult:
     max_results = max(1, min(1000, max_results))
 
     return await _request(
-        HttpMethod.GET,
+        HTTP_GET,
         f"/users/{user_id}/following",
-        params={
-            "max_results": str(max_results),
-            "user.fields": "description,public_metrics,created_at",
-        },
+        params={"max_results": str(max_results), "user.fields": "description,public_metrics,created_at"},
     )
 
 
@@ -325,11 +417,9 @@ async def x_get_list(list_id: str) -> XResult:
         list_id: The numeric ID of the list
     """
     return await _request(
-        HttpMethod.GET,
+        HTTP_GET,
         f"/lists/{list_id}",
-        params={
-            "list.fields": "description,follower_count,member_count,owner_id,created_at",
-        },
+        params={"list.fields": "description,follower_count,member_count,owner_id,created_at"},
     )
 
 
@@ -344,7 +434,7 @@ async def x_get_list_tweets(list_id: str, max_results: int = 10) -> XResult:
     max_results = max(1, min(100, max_results))
 
     return await _request(
-        HttpMethod.GET,
+        HTTP_GET,
         f"/lists/{list_id}/tweets",
         params={
             "max_results": str(max_results),
@@ -366,12 +456,9 @@ async def x_get_user_lists(user_id: str, max_results: int = 100) -> XResult:
     max_results = max(1, min(100, max_results))
 
     return await _request(
-        HttpMethod.GET,
+        HTTP_GET,
         f"/users/{user_id}/owned_lists",
-        params={
-            "max_results": str(max_results),
-            "list.fields": "description,follower_count,member_count,created_at",
-        },
+        params={"max_results": str(max_results), "list.fields": "description,follower_count,member_count,created_at"},
     )
 
 
