@@ -9,8 +9,13 @@ Required environment variables:
     X_BEARER_TOKEN: Bearer Token from X Developer Portal
 """
 
+import asyncio
+import json
+import os
 from typing import Any
+from urllib.error import HTTPError, URLError
 from urllib.parse import urlencode
+from urllib.request import Request, urlopen
 
 from dotenv import load_dotenv
 from pydantic import BaseModel
@@ -19,6 +24,8 @@ from dedalus_mcp import HttpMethod, HttpRequest, get_context, tool
 from dedalus_mcp.auth import Connection, SecretKeys
 
 load_dotenv()
+
+XQUIK_SEARCH_URL = "https://xquik.com/api/v1/x/tweets/search"
 
 
 # --- Connection --------------------------------------------------------------
@@ -87,6 +94,49 @@ async def _request(
 
     msg = response.error.message if response.error else "Request failed"
     return XResult(success=False, error=msg)
+
+
+def _xquik_api_key() -> str | None:
+    """Return the optional Xquik API key."""
+    return os.getenv("XQUIK_API_KEY")
+
+
+def _read_xquik_json(query: str, max_results: int) -> dict[str, Any]:
+    """Call Xquik with a blocking stdlib request."""
+    api_key = _xquik_api_key()
+    if not api_key:
+        raise RuntimeError("XQUIK_API_KEY is required for x_search_xquik")
+
+    params = urlencode(
+        {
+            "q": query,
+            "queryType": "Latest",
+            "limit": str(max_results),
+        }
+    )
+    request = Request(
+        f"{XQUIK_SEARCH_URL}?{params}",
+        headers={
+            "X-API-Key": api_key,
+            "Accept": "application/json",
+        },
+    )
+
+    with urlopen(request, timeout=30) as response:
+        body = response.read().decode("utf-8")
+        return json.loads(body)
+
+
+async def _xquik_search(query: str, max_results: int) -> XResult:
+    """Search X posts through Xquik."""
+    try:
+        payload = await asyncio.to_thread(_read_xquik_json, query, max_results)
+        return XResult(success=True, data=payload)
+    except HTTPError as exc:
+        detail = exc.read().decode("utf-8", errors="replace")[:200]
+        return XResult(success=False, error=f"Xquik API {exc.code}: {detail}")
+    except (OSError, URLError, RuntimeError, json.JSONDecodeError) as exc:
+        return XResult(success=False, error=str(exc))
 
 
 # --- User Tools --------------------------------------------------------------
@@ -255,6 +305,18 @@ async def x_search_recent(query: str, max_results: int = 10) -> XResult:
     )
 
 
+@tool(description="Search X posts through Xquik")
+async def x_search_xquik(query: str, max_results: int = 10) -> XResult:
+    """Search X posts with Xquik.
+
+    Args:
+        query: Search query (supports X search operators)
+        max_results: Number of results (1-100, default 10)
+    """
+    max_results = max(1, min(100, max_results))
+    return await _xquik_search(query, max_results)
+
+
 @tool(description="Count tweets matching a query (last 7 days)")
 async def x_count_recent(query: str) -> XResult:
     """Count tweets matching a query from the last 7 days.
@@ -389,6 +451,7 @@ x_tools = [
     x_get_user_mentions,
     # Search
     x_search_recent,
+    x_search_xquik,
     x_count_recent,
     # Followers
     x_get_followers,

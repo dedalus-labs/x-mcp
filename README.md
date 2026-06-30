@@ -4,7 +4,7 @@ A [Dedalus MCP server](https://www.dedaluslabs.ai) for read-only access to the X
 
 ## Features
 
-- **14 read-only tools** for accessing X API v2
+- **15 read-only tools** for accessing X API v2 and optional Xquik search
 - Users: lookup by ID, username, or batch
 - Tweets: get single/multiple tweets, user timelines, mentions
 - Search: recent tweets (7 days), tweet counts
@@ -24,6 +24,7 @@ A [Dedalus MCP server](https://www.dedaluslabs.ai) for read-only access to the X
 | `x_get_user_tweets` | Get a user's recent tweets |
 | `x_get_user_mentions` | Get tweets mentioning a user |
 | `x_search_recent` | Search recent tweets (last 7 days) |
+| `x_search_xquik` | Search X posts through Xquik |
 | `x_count_recent` | Count tweets matching a query |
 | `x_get_followers` | Get a user's followers |
 | `x_get_following` | Get users a user is following |
@@ -53,6 +54,7 @@ uv sync
 3. Create a `.env` file with your credentials:
 ```bash
 X_BEARER_TOKEN=your_bearer_token_here
+XQUIK_API_KEY=your_xquik_api_key_here
 ```
 
 4. Run the server locally:
@@ -66,6 +68,10 @@ cd src && uv run python main.py
 2. Create a project and app
 3. Generate a Bearer Token (App-Only authentication)
 4. Copy the token to your `.env` file
+
+## Optional Xquik Search
+
+Set `XQUIK_API_KEY` to use `x_search_xquik`. The existing X API tools continue to use `X_BEARER_TOKEN`.
 
 ## Usage with Dedalus
 
