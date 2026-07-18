@@ -5,8 +5,9 @@
 
 Read-only access to the X API v2 using Bearer Token (App-Only) authentication.
 
-Required environment variables:
-    X_BEARER_TOKEN: Bearer Token from X Developer Portal
+Authentication environment variables:
+    X_BEARER_TOKEN: Bearer Token from X Developer Portal for the default backend
+    XQUIK_API_KEY: API key for the optional Hermes Tweet/Xquik backend
 """
 
 import os
@@ -25,6 +26,7 @@ load_dotenv()
 HERMES_DEFAULT_BASE_URL = "https://xquik.com"
 HERMES_DEFAULT_TIMEOUT = 30.0
 HERMES_BACKEND_NAMES = {"hermes", "xquik"}
+HERMES_MAX_PAGE_SIZE = 200
 HTTP_GET = cast("HttpMethod", HttpMethod.GET)
 HTTP_ERROR_STATUS = 400
 MAX_BATCH_IDS = 100
@@ -92,8 +94,10 @@ async def _request(method: HttpMethod, path: str, params: dict[str, Any] | None 
     request = HttpRequest(method=method, path=path)
     response = await ctx.dispatch("x", request)
 
-    if response.success:
+    if response.success and response.response is not None:
         return XResult(success=True, data=response.response.body)
+    if response.success:
+        return XResult(success=False, error="Request succeeded without a response body")
 
     msg = response.error.message if response.error else "Request failed"
     return XResult(success=False, error=msg)
@@ -133,6 +137,16 @@ def _hermes_headers(api_key: str) -> dict[str, str]:
     return {"Authorization": f"Bearer {api_key}"}
 
 
+def _hermes_page_size(value: object) -> int | None:
+    if not isinstance(value, (int, str)):
+        return None
+    try:
+        page_size = int(value)
+    except (TypeError, ValueError):
+        return None
+    return max(1, min(HERMES_MAX_PAGE_SIZE, page_size))
+
+
 async def _hermes_request(path: str, params: dict[str, Any] | None = None) -> XResult:
     api_key = _hermes_api_key()
     if not api_key:
@@ -168,16 +182,8 @@ def _response_body(response: httpx.Response) -> object:
 def _hermes_route(path: str, params: dict[str, Any]) -> tuple[str | None, dict[str, Any]]:
     filtered = {key: value for key, value in params.items() if value is not None}
 
-    if path == "/tweets/search/recent":
-        return "/api/v1/x/tweets/search", {
-            "q": filtered.get("query", ""),
-            "limit": filtered.get("max_results"),
-            "queryType": "Latest",
-        }
-
-    if path.startswith("/tweets/") and "/" not in path.removeprefix("/tweets/"):
-        tweet_id = path.removeprefix("/tweets/")
-        return f"/api/v1/x/tweets/{tweet_id}", {}
+    if path == "/tweets" or path.startswith("/tweets/"):
+        return _hermes_tweet_route(path, filtered)
 
     if path == "/users":
         return "/api/v1/x/users/batch", {"ids": filtered.get("ids", "")}
@@ -192,6 +198,24 @@ def _hermes_route(path: str, params: dict[str, Any]) -> tuple[str | None, dict[s
     return None, {}
 
 
+def _hermes_tweet_route(path: str, params: dict[str, Any]) -> tuple[str | None, dict[str, Any]]:
+    if path == "/tweets/search/recent":
+        return "/api/v1/x/tweets/search", {
+            "q": params.get("query", ""),
+            "limit": _hermes_page_size(params.get("max_results")),
+            "queryType": "Latest",
+        }
+
+    if path == "/tweets":
+        return "/api/v1/x/tweets", {"ids": params.get("ids", "")}
+
+    if path.startswith("/tweets/") and "/" not in path.removeprefix("/tweets/"):
+        tweet_id = path.removeprefix("/tweets/")
+        return f"/api/v1/x/tweets/{tweet_id}", {}
+
+    return None, {}
+
+
 def _hermes_user_route(path: str, params: dict[str, Any]) -> tuple[str | None, dict[str, Any]]:
     parts = path.removeprefix("/users/").split("/")
     user_id = parts[0]
@@ -202,9 +226,9 @@ def _hermes_user_route(path: str, params: dict[str, Any]) -> tuple[str | None, d
 
     endpoint = parts[1]
     if endpoint in {"tweets", "mentions"}:
-        return f"/api/v1/x/users/{user_id}/{endpoint}", {}
+        return f"/api/v1/x/users/{user_id}/{endpoint}", {"pageSize": _hermes_page_size(params.get("max_results"))}
     if endpoint in {"followers", "following"}:
-        return f"/api/v1/x/users/{user_id}/{endpoint}", {"pageSize": params.get("max_results")}
+        return f"/api/v1/x/users/{user_id}/{endpoint}", {"pageSize": _hermes_page_size(params.get("max_results"))}
 
     return None, {}
 

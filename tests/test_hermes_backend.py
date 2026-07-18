@@ -42,6 +42,17 @@ class FakeAsyncClient:
         return self.response
 
 
+class EmptySuccessResponse:
+    success = True
+    response = None
+    error = None
+
+
+class EmptySuccessContext:
+    async def dispatch(self, _connection: str, _request: object) -> EmptySuccessResponse:
+        return EmptySuccessResponse()
+
+
 @pytest.fixture(autouse=True)
 def reset_fake_client(monkeypatch: pytest.MonkeyPatch) -> None:
     FakeAsyncClient.calls = []
@@ -62,7 +73,7 @@ async def test_hermes_search_uses_xquik_api_key_header(monkeypatch: pytest.Monke
         {
             "url": "https://xquik.com/api/v1/x/tweets/search",
             "headers": {"x-api-key": "xq_test"},
-            "params": {"q": "ai agents", "limit": "25", "queryType": "Latest"},
+            "params": {"q": "ai agents", "limit": 25, "queryType": "Latest"},
             "timeout": 12.0,
         }
     ]
@@ -118,7 +129,7 @@ async def test_hermes_backend_maps_timeline_tools(monkeypatch: pytest.MonkeyPatc
     await x.x_get_user_tweets("123")
     await x.x_get_user_mentions("123")
     await x.x_get_followers("123", max_results=50)
-    await x.x_get_following("123", max_results=75)
+    await x.x_get_following("123", max_results=1000)
 
     assert [call["url"] for call in FakeAsyncClient.calls] == [
         "https://xquik.com/api/v1/x/users/123/tweets",
@@ -126,8 +137,22 @@ async def test_hermes_backend_maps_timeline_tools(monkeypatch: pytest.MonkeyPatc
         "https://xquik.com/api/v1/x/users/123/followers",
         "https://xquik.com/api/v1/x/users/123/following",
     ]
-    assert FakeAsyncClient.calls[2]["params"] == {"pageSize": "50"}
-    assert FakeAsyncClient.calls[3]["params"] == {"pageSize": "75"}
+    assert FakeAsyncClient.calls[0]["params"] == {"pageSize": 10}
+    assert FakeAsyncClient.calls[1]["params"] == {"pageSize": 10}
+    assert FakeAsyncClient.calls[2]["params"] == {"pageSize": 50}
+    assert FakeAsyncClient.calls[3]["params"] == {"pageSize": 200}
+
+
+@pytest.mark.asyncio
+async def test_hermes_backend_maps_batch_tweet_lookup(monkeypatch: pytest.MonkeyPatch) -> None:
+    monkeypatch.setenv("X_MCP_READ_BACKEND", "hermes")
+    monkeypatch.setenv("XQUIK_API_KEY", "xq_test")
+
+    result = await x.x_get_tweets(["123", "456"])
+
+    assert result.success is True
+    assert FakeAsyncClient.calls[0]["url"] == "https://xquik.com/api/v1/x/tweets"
+    assert FakeAsyncClient.calls[0]["params"] == {"ids": "123,456"}
 
 
 @pytest.mark.asyncio
@@ -154,3 +179,14 @@ async def test_hermes_backend_requires_api_key(monkeypatch: pytest.MonkeyPatch) 
     assert result.success is False
     assert result.error == "Set HERMES_TWEET_API_KEY or XQUIK_API_KEY for the Hermes Tweet backend."
     assert FakeAsyncClient.calls == []
+
+
+@pytest.mark.asyncio
+async def test_x_backend_handles_missing_response_body(monkeypatch: pytest.MonkeyPatch) -> None:
+    monkeypatch.setenv("X_MCP_READ_BACKEND", "x")
+    monkeypatch.setattr(x, "get_context", EmptySuccessContext)
+
+    result = await x.x_get_tweet("123")
+
+    assert result.success is False
+    assert result.error == "Request succeeded without a response body"
