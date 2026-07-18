@@ -11,6 +11,8 @@ A [Dedalus MCP server](https://www.dedaluslabs.ai) for read-only access to the X
 - Social: followers, following
 - Lists: details, tweets, user-owned lists
 - Secure Bearer Token authentication via Dedalus enclave
+- Optional [Hermes Tweet](https://github.com/Xquik-dev/hermes-tweet) backend
+  through [Xquik](https://xquik.com) for supported read endpoints
 
 ## Available Tools
 
@@ -34,7 +36,7 @@ A [Dedalus MCP server](https://www.dedaluslabs.ai) for read-only access to the X
 ## Requirements
 
 - Python 3.10+
-- X API Bearer Token (App-Only authentication)
+- X API Bearer Token or Xquik API key
 - Dedalus account
 
 ## Setup
@@ -54,6 +56,24 @@ uv sync
 ```bash
 X_BEARER_TOKEN=your_bearer_token_here
 ```
+
+To use Hermes Tweet/Xquik instead of an X Bearer Token for supported read
+tools:
+
+```bash
+X_MCP_READ_BACKEND=hermes
+HERMES_TWEET_API_KEY="your Hermes Tweet key"
+# or
+XQUIK_API_KEY="your Xquik key"
+```
+
+The X API remains the default backend. If `X_MCP_READ_BACKEND` is unset,
+the server only auto-selects Hermes Tweet/Xquik when no local `X_BEARER_TOKEN`
+is configured and `HERMES_TWEET_API_KEY` or `XQUIK_API_KEY` is present.
+Set `X_MCP_READ_BACKEND=x` to force the original X API path.
+
+Xquik is an independent third-party service. Not affiliated with X Corp.
+"Twitter" and "X" are trademarks of X Corp.
 
 4. Run the server locally:
 ```bash
@@ -89,6 +109,9 @@ result = await runner.run(
 ## Rate Limits
 
 Rate limits depend on your X API access tier. See [X API Rate Limits](https://developer.x.com/en/docs/twitter-api/rate-limits) for details.
+
+When the Hermes Tweet/Xquik backend is selected, read limits follow the
+configured Hermes Tweet/Xquik account.
 
 ## License
 

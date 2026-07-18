@@ -17,18 +17,19 @@ import os
 
 from dotenv import load_dotenv
 
+
 load_dotenv()
 
 # Server framework provides Connection/SecretKeys/SecretValues definitions
-from dedalus_mcp.auth import SecretValues
-from dedalus_mcp import MCPServer
-from dedalus_mcp.server import TransportSecuritySettings
-
 # SDK provides client-side encryption + request serialization
 from dedalus_labs import AsyncDedalus, DedalusRunner
+from dedalus_mcp import MCPServer
+from dedalus_mcp.auth import SecretValues
+from dedalus_mcp.server import TransportSecuritySettings
 
 # Import connection definition from server
 from x import x_api
+
 
 # --- Configuration ------------------------------------------------------------
 
@@ -49,26 +50,21 @@ x_secrets = SecretValues(x_api, token=os.getenv("X_BEARER_TOKEN", ""))
 # --- MCP Server Definitions ---------------------------------------------------
 
 srv1 = MCPServer(
-    name="x-mcp",
-    connections=[x_api],
-    http_security=TransportSecuritySettings(enable_dns_rebinding_protection=False)
+    name="x-mcp", connections=[x_api], http_security=TransportSecuritySettings(enable_dns_rebinding_protection=False)
 )
 
 # Optional local override: treat this MCPServer instance as a direct URL server.
 # This is only for local smoke testing (avoids marketplace lookup for `slug`).
 _local_mcp_url = os.getenv("MCP_SERVER_URL")
 if _local_mcp_url:
-    srv1._serving_url = _local_mcp_url  # type: ignore[attr-defined]
+    serving_url_attr = "_serving_url"
+    setattr(srv1, serving_url_attr, _local_mcp_url)
 
 # --- Main ---------------------------------------------------------------------
 
 
 async def main() -> None:
-    client = AsyncDedalus(
-        api_key=DEDALUS_API_KEY,
-        base_url=API_URL,
-        as_base_url=AS_URL,
-    )
+    client = AsyncDedalus(api_key=DEDALUS_API_KEY, base_url=API_URL, as_base_url=AS_URL)
 
     runner = DedalusRunner(client)
     result = await runner.run(
